@@ -43,12 +43,13 @@ concurrency:
 jobs:
   build:
     permissions:
-      contents: write  # needed to upload host-tools to GitHub releases
+      contents: read
+      actions: read # needed to download artifacts in the reuse fast path
     runs-on: ubuntu-26.04
     env:
       ANDROID_HOME: "/opt/termux/android-sdk"
       NDK: "/opt/termux/android-ndk"
-      GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     strategy:
       # Chromium doesn't support i686 on Linux (TERMUX_PKG_EXCLUDED_ARCHES).
       matrix:
