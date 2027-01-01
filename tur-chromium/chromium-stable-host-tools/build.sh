@@ -19,7 +19,13 @@ SYSTEM_LIBRARIES="    fontconfig"
 # TERMUX_PKG_DEPENDS="fontconfig"
 
 termux_pkg_auto_update() {
-	local latest_version="$(curl -s 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=10&offset=0' | jq -rc '.[].version' | sort -t. -k 1,1n -k 2,2n -k 3,3n -k 4,4n | tail -n 1)"
+	local latest_version
+	if ! latest_version="$(curl -fsSL --retry 3 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=10&offset=0' | jq -rc '.[].version' | sort -V | tail -n 1)"; then
+		termux_error_exit "Failed to query Chromium stable releases."
+	fi
+	if [[ -z "${latest_version}" ]]; then
+		termux_error_exit "Failed to find a stable Chromium release."
+	fi
 
 	if ! termux_pkg_is_update_needed \
 		"${TERMUX_PKG_VERSION#*:}" "${latest_version}"; then
@@ -27,33 +33,22 @@ termux_pkg_auto_update() {
 		return 0
 	fi
 
-	local tmpdir="$(mktemp -d)"
-	if ! curl -fsLo "${tmpdir}/tmpfile" "https://github.com/chromium-linux-tarballs/chromium-tarballs/releases/download/$latest_version/chromium-$latest_version-linux.tar.xz"; then
-		rm -fr "${tmpdir}"
+	# Wait for the mirrored source tarball to be uploaded before upgrading so
+	# that update-checksum does not fail and file a blocking auto-update issue.
+	local release_url="https://api.github.com/repos/chromium-linux-tarballs/chromium-tarballs/releases/tags/${latest_version}"
+	local asset_name="chromium-${latest_version}-linux.tar.xz"
+	local -a curl_args=(-fsSL --retry 3 -H "Accept: application/vnd.github+json")
+	if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+		curl_args+=(-H "Authorization: token ${GITHUB_TOKEN}")
+	fi
+	local release_json
+	if ! release_json="$(curl "${curl_args[@]}" "${release_url}")"; then
+		echo "INFO: Source tarball release '${latest_version}' is not available yet."
 		return 0
 	fi
-	local sha="$(sha256sum "${tmpdir}/tmpfile" | cut -d ' ' -f 1)"
-	rm -fr "${tmpdir}"
-	printf '%s\n' 'INFO: Generated checksums:' "${sha}"
-
-	local e=0
-	local uptime_now=$(cat /proc/uptime)
-	local uptime_s="${uptime_now//.*}"
-	local uptime_h_limit=2
-	local uptime_s_limit=$((uptime_h_limit*60*60))
-	[[ -z "${uptime_s}" ]] && [[ "$(uname -o)" != "Android" ]] && e=1
-	[[ "${uptime_s}" == 0 ]] && [[ "$(uname -o)" != "Android" ]] && e=1
-	[[ "${uptime_s}" -gt "${uptime_s_limit}" ]] && e=1
-
-	if [[ "${e}" != 0 ]]; then
-		cat <<- EOL >&2
-		WARN: Auto update failure!
-		latest_version=${latest_version}
-		uptime_now=${uptime_now}
-		uptime_s=${uptime_s}
-		uptime_s_limit=${uptime_s_limit}
-		EOL
-		return
+	if ! jq -e --arg name "${asset_name}" '.assets[]? | select(.name == $name and (.state // "uploaded") == "uploaded")' <<< "${release_json}" >/dev/null; then
+		echo "INFO: Source tarball '${asset_name}' is not uploaded yet."
+		return 0
 	fi
 
 	termux_pkg_upgrade_version "${latest_version}"
