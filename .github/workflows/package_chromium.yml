@@ -20,6 +20,8 @@ on:
   push:
     branches:
     - main
+    - 'autoupdate/tur-chromium/chromium-stable'
+    - 'autoupdate/tur-chromium/chromium-stable-host-tools'
     paths:
     - 'tur-chromium/**'
   pull_request:
@@ -192,14 +194,17 @@ jobs:
         echo "packages: ${packages[*]}"
         echo "packages=${packages[*]}" >> "$GITHUB_OUTPUT"
 
-        # Try to reuse PR build artifacts on merge (push to main). On success
-        # this sets skip-building=true so the build step is skipped, and
-        # extracts any prebuilt host-tools tarball into ./artifacts for the
-        # release-upload step to reuse without rebuilding.
+        # Reuse a verified autoupdate staging build first, then fall back to
+        # the existing PR merge fast path. Both restore host-tools tarballs
+        # and Chromium zips for the release-upload jobs.
         if [ "${{ github.event_name }}" = "push" ]; then
           OLD_COMMIT="${PUSH_BEFORE:-}" HEAD_COMMIT="${{ github.event.after }}" \
             GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" \
-            .github/scripts/termux_reuse_pr_artifacts.sh "push" "${{ matrix.target_arch }}" ".github/workflows/package_chromium.yml" || true
+            .github/scripts/reuse_autoupdate_artifacts.sh "push" "${{ matrix.target_arch }}" ".github/workflows/package_chromium.yml" \
+            || OLD_COMMIT="${PUSH_BEFORE:-}" HEAD_COMMIT="${{ github.event.after }}" \
+              GITHUB_TOKEN="${{ secrets.GITHUB_TOKEN }}" \
+              .github/scripts/termux_reuse_pr_artifacts.sh "push" "${{ matrix.target_arch }}" ".github/workflows/package_chromium.yml" \
+            || true
         fi
 
     - name: Lint packages
@@ -291,7 +296,7 @@ jobs:
         compression-level: 0
 
     - name: Upload host-tools artifact
-      if: ${{ always() && contains(steps.build-info.outputs.packages, 'chromium-stable-host-tools') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      if: ${{ always() && contains(format(' {0} ', steps.build-info.outputs.packages), ' chromium-stable-host-tools ') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
       uses: actions/upload-artifact@v6
       with:
         name: host-tools-${{ matrix.target_arch }}
@@ -299,7 +304,7 @@ jobs:
         if-no-files-found: warn
 
     - name: Upload chromium-stable artifact
-      if: ${{ always() && contains(steps.build-info.outputs.packages, 'chromium-stable') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      if: ${{ always() && contains(format(' {0} ', steps.build-info.outputs.packages), ' chromium-stable ') && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
       uses: actions/upload-artifact@v6
       with:
         name: chromium-stable-${{ matrix.target_arch }}
@@ -308,24 +313,33 @@ jobs:
 
   upload-host-tools:
     needs: build
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && needs.build.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
+    outputs:
+      published: ${{ steps.publish-host-tools.outputs.published }}
+      version: ${{ steps.publish-host-tools.outputs.version }}
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
     - name: Clone repository
       uses: actions/checkout@v6
-    - name: Check if push is a PR merge
+    - name: Check release upload eligibility
       id: check-merge
       if: ${{ github.event_name == 'push' }}
       run: |
-        # Only publish on PR merges, not plain direct pushes to main.
+        # Publish PR merges and verified autoupdate promotions, but not plain
+        # direct pushes or autoupdate staging branches.
         PR_COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${{ github.sha }}/pulls" --jq 'length' 2>/dev/null || echo 0)
         if [ "$PR_COUNT" -eq 0 ]; then
-          echo "Push is not a PR merge, skipping release upload."
-          echo "skip-upload=true" >> "$GITHUB_OUTPUT"
+          if .github/scripts/verify_autoupdate_run.sh "${{ github.sha }}" ".github/workflows/package_chromium.yml" >/dev/null; then
+            echo "Verified autoupdate promotion; release upload is allowed."
+          else
+            echo "Push is neither a PR merge nor a verified autoupdate promotion; skipping release upload."
+            echo "skip-upload=true" >> "$GITHUB_OUTPUT"
+          fi
         fi
     - name: Download host-tools artifacts
       if: ${{ steps.check-merge.outputs.skip-upload != 'true' }}
@@ -335,6 +349,7 @@ jobs:
         path: ./host-tools
         merge-multiple: true
     - name: Upload to release
+      id: publish-host-tools
       if: ${{ steps.check-merge.outputs.skip-upload != 'true' }}
       run: |
         HOST_TOOLS_VERSION=$(grep -m1 'TERMUX_PKG_VERSION=' tur-chromium/chromium-stable-host-tools/build.sh | cut -d'"' -f2)
@@ -358,27 +373,67 @@ jobs:
           --title "$TAG" --notes-file ./release-notes.md 2>/dev/null || true
         gh release edit "$TAG" --notes-file ./release-notes.md --repo "$GITHUB_REPOSITORY" || true
         gh release upload "$TAG" $ASSETS --repo "$GITHUB_REPOSITORY" --clobber
+        echo "published=true" >> "$GITHUB_OUTPUT"
+        echo "version=${HOST_TOOLS_VERSION}" >> "$GITHUB_OUTPUT"
+
+  request-chromium-update:
+    needs: upload-host-tools
+    if: ${{ always() && needs.upload-host-tools.result == 'success' && needs.upload-host-tools.outputs.published == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      HOST_TOOLS_VERSION: ${{ needs.upload-host-tools.outputs.version }}
+    steps:
+    - name: Verify host-tools release and request Chromium update
+      run: |
+        if [[ ! "${HOST_TOOLS_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Invalid host-tools version: ${HOST_TOOLS_VERSION}"
+          exit 1
+        fi
+        tag="host-tools-v${HOST_TOOLS_VERSION}"
+        assets="$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
+        for arch in aarch64 arm x86_64; do
+          asset="chromium-stable-host-tools-v${HOST_TOOLS_VERSION}-${arch}.tar.zst"
+          if ! grep -Fxq "${asset}" <<< "${assets}"; then
+            echo "::error::Required host-tools asset is missing: ${asset}"
+            exit 1
+          fi
+        done
+        echo "Host-tools ${HOST_TOOLS_VERSION} is fully published; requesting the Chromium update."
+        gh workflow run package_updates.yml \
+          --repo "${GITHUB_REPOSITORY}" \
+          --ref main \
+          -f packages=tur-chromium/chromium-stable
 
   upload-chromium:
     needs: build
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && needs.build.result == 'success' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
     - name: Clone repository
       uses: actions/checkout@v6
-    - name: Check if push is a PR merge
+    - name: Check release upload eligibility
       id: check-merge
       if: ${{ github.event_name == 'push' }}
       run: |
-        # Only publish on PR merges, not plain direct pushes to main.
+        # Publish PR merges and verified autoupdate promotions, but not plain
+        # direct pushes or autoupdate staging branches.
         PR_COUNT=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${{ github.sha }}/pulls" --jq 'length' 2>/dev/null || echo 0)
         if [ "$PR_COUNT" -eq 0 ]; then
-          echo "Push is not a PR merge, skipping release upload."
-          echo "skip-upload=true" >> "$GITHUB_OUTPUT"
+          if .github/scripts/verify_autoupdate_run.sh "${{ github.sha }}" ".github/workflows/package_chromium.yml" >/dev/null; then
+            echo "Verified autoupdate promotion; release upload is allowed."
+          else
+            echo "Push is neither a PR merge nor a verified autoupdate promotion; skipping release upload."
+            echo "skip-upload=true" >> "$GITHUB_OUTPUT"
+          fi
         fi
     - name: Download chromium-stable artifacts
       if: ${{ steps.check-merge.outputs.skip-upload != 'true' }}
