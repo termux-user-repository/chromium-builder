@@ -43,7 +43,9 @@ concurrency:
 jobs:
   build:
     permissions:
-      contents: write  # needed to upload host-tools to GitHub releases
+      contents: read
+    outputs:
+      packages: ${{ steps.build-info.outputs.packages }}
     runs-on: ubuntu-26.04
     env:
       ANDROID_HOME: "/opt/termux/android-sdk"
@@ -284,13 +286,13 @@ jobs:
       uses: actions/upload-artifact@v6
       with:
         name: debs-${{ matrix.target_arch }}-${{ github.sha }}
-        path: ./artifacts
+        path: ${{ github.event_name == 'pull_request' && './artifacts' || './artifacts/debs-*.tar' }}
         include-hidden-files: true
         overwrite: true
         compression-level: 0
 
     - name: Upload host-tools artifact
-      if: ${{ always() && contains(steps.build-info.outputs.packages, 'chromium-stable-host-tools') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      if: ${{ always() && contains(format(' {0} ', steps.build-info.outputs.packages), ' chromium-stable-host-tools ') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       uses: actions/upload-artifact@v6
       with:
         name: host-tools-${{ matrix.target_arch }}
@@ -298,7 +300,7 @@ jobs:
         if-no-files-found: warn
 
     - name: Upload chromium-stable artifact
-      if: ${{ always() && contains(steps.build-info.outputs.packages, 'chromium-stable') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+      if: ${{ always() && contains(format(' {0} ', steps.build-info.outputs.packages), ' chromium-stable ') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
       uses: actions/upload-artifact@v6
       with:
         name: chromium-stable-${{ matrix.target_arch }}
@@ -307,7 +309,7 @@ jobs:
 
   upload-host-tools:
     needs: build
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && needs.build.result == 'success' && contains(format(' {0} ', needs.build.outputs.packages), ' chromium-stable-host-tools ') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -360,7 +362,7 @@ jobs:
 
   upload-chromium:
     needs: build
-    if: ${{ always() && needs.build.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ always() && needs.build.result == 'success' && contains(format(' {0} ', needs.build.outputs.packages), ' chromium-stable ') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

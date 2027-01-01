@@ -184,13 +184,14 @@ readarray -t COMMITS < <(git rev-list --no-merges "$OLD_COMMIT..$HEAD_COMMIT" ||
 
 	# obtain list of all buildsystem files changed since this PR diverged
 	readarray -t PR_BASE_TO_HEAD_CHANGED_BUILDSYSTEM_FILES < <(
-		grep -e "^scripts/" -e "^ndk-patches/" -e "^build-package.sh$" <<< "${PR_BASE_TO_HEAD_CHANGED_FILES[@]}"
+		printf '%s\n' "${PR_BASE_TO_HEAD_CHANGED_FILES[@]}" \
+			| grep -e "^scripts/" -e "^ndk-patches/" -e "^build-package.sh$"
 	) || :
 	echo "Buildsystem files changed since PR divergence: ${PR_BASE_TO_HEAD_CHANGED_BUILDSYSTEM_FILES[*]:-none}"
 
 	# obtain list of all packages changes since this PR diverged
 	readarray -t PR_BASE_TO_HEAD_CHANGED_PACKAGES < <(
-		echo "${PR_BASE_TO_HEAD_CHANGED_FILES[@]}" \
+		printf '%s\n' "${PR_BASE_TO_HEAD_CHANGED_FILES[@]}" \
 			| grep -E "^($DIRS_REGEX)/[^/]+/" \
 			| sed -E "s#^(($DIRS_REGEX)/[^/]+)/.*#\1#" \
 			| sort -u
@@ -209,14 +210,17 @@ readarray -t COMMITS < <(git rev-list --no-merges "$OLD_COMMIT..$HEAD_COMMIT" ||
 	echo "Dependencies changed by this PR: ${PR_CHANGED_PACKAGES_DEPS[*]:-none}"
 
 	# obtain the set of all build dependencies changed since this PR diverged
-	readarray -t PR_BASE_TO_HEAD_CHANGED_DEPS < <(
-		grep -Fx \
-			-f <(echo "${PR_BASE_TO_HEAD_CHANGED_PACKAGES[@]}") \
-			- <<< "${PR_CHANGED_PACKAGES_DEPS[@]}"
-	) || :
+	PR_BASE_TO_HEAD_CHANGED_DEPS=()
+	if (( ${#PR_BASE_TO_HEAD_CHANGED_PACKAGES[@]} && ${#PR_CHANGED_PACKAGES_DEPS[@]} )); then
+		readarray -t PR_BASE_TO_HEAD_CHANGED_DEPS < <(
+			grep -Fx \
+				-f <(printf '%s\n' "${PR_BASE_TO_HEAD_CHANGED_PACKAGES[@]}") \
+				<(printf '%s\n' "${PR_CHANGED_PACKAGES_DEPS[@]}")
+		) || :
+	fi
 	echo "Dependencies of these packages changed since PR divergence: ${PR_BASE_TO_HEAD_CHANGED_DEPS[*]:-none}"
 
-	if (( ${#PR_BASE_TO_HEAD_CHANGED_BUILDSYSTEM_FILES[*]} + ${#PR_BASE_TO_HEAD_CHANGED_DEPS[*]} + PR_CI_REUSE )); then
+	if (( PR_CI_REUSE || (${#PR_BASE_TO_HEAD_CHANGED_BUILDSYSTEM_FILES[*]} == 0 && ${#PR_BASE_TO_HEAD_CHANGED_DEPS[*]} == 0) )); then
 
 		# The same commit can be used in more than one PR or even push
 		WORKFLOW_PR_QUERY="
