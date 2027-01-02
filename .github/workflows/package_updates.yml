@@ -21,113 +21,25 @@ jobs:
     if: github.repository == 'termux-user-repository/chromium-builder'
     permissions:
       contents: read
-      issues: write
-      actions: read
-    runs-on: ubuntu-26.04
+      issues: read
+    runs-on: ubuntu-latest
     outputs:
       has-patches: ${{ steps.export-patches.outputs.has-patches }}
     steps:
       - name: Clone repository
         uses: actions/checkout@v6
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
-
-      - name: Merge repos
-        run: ./setup-tur-chromium-builder.sh
-
-      - name: Ensure update labels exist
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh label create "auto update failing" --repo "${GITHUB_REPOSITORY}" --color d73a4a --force
-          gh label create "bot" --repo "${GITHUB_REPOSITORY}" --color 7057ff --force
 
       - name: Process one package update
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BUILD_PACKAGES: "true"
-          SKIP_BUILD_BEFORE_COMMIT: "true"
-          CREATE_ISSUE: "true"
-          GIT_COMMIT_PACKAGES: "true"
-          GIT_PUSH_PACKAGES: "false"
           MANUAL_INPUT_PACKAGES: ${{ github.event.inputs.packages }}
         run: |
           git config --global user.name "tur-ci-release-bot[bot]"
           git config --global user.email "374144759+tur-ci-release-bot[bot]@users.noreply.github.com"
-
-          # Upstream update-packages passes `--assignee $GITHUB_ACTOR` unless
-          # GITHUB_ACTOR is `termuxbot2`, which fails when triggered by a [bot].
-          if [[ "${GITHUB_ACTOR:-}" == *"[bot]" ]]; then
-            export GITHUB_ACTOR="termuxbot2"
-          fi
-
-          host_version="$(. tur-chromium/chromium-stable-host-tools/build.sh; echo "${TERMUX_PKG_VERSION#*:}")"
-          chromium_version="$(. tur-chromium/chromium-stable/build.sh; echo "${TERMUX_PKG_VERSION#*:}")"
-          requested="$(xargs <<< "${MANUAL_INPUT_PACKAGES:-@all}")"
-          requested="${requested:-@all}"
-
-          if [ -n "$(git ls-remote --heads origin 'refs/heads/autoupdate/tur-chromium/chromium-stable*')" ]; then
-            echo "INFO: A Chromium stable autoupdate branch is already active; skipping."
-            exit 0
-          fi
-
-          if dpkg --compare-versions "${host_version}" lt "${chromium_version}"; then
-            echo "::error::chromium-stable (${chromium_version}) is newer than its host tools (${host_version})."
-            exit 1
-          fi
-
-          case "${requested}" in
-            "@all")
-              if dpkg --compare-versions "${host_version}" gt "${chromium_version}"; then
-                pkg_dir="tur-chromium/chromium-stable"
-              else
-                pkg_dir="tur-chromium/chromium-stable-host-tools"
-              fi
-              ;;
-            chromium-stable|tur-chromium/chromium-stable)
-              pkg_dir="tur-chromium/chromium-stable"
-              ;;
-            chromium-stable-host-tools|tur-chromium/chromium-stable-host-tools)
-              if dpkg --compare-versions "${host_version}" gt "${chromium_version}"; then
-                echo "::error::Update chromium-stable to ${host_version} before advancing host-tools again."
-                exit 1
-              fi
-              pkg_dir="tur-chromium/chromium-stable-host-tools"
-              ;;
-            *)
-              echo "::error::Expected exactly one of @all, chromium-stable-host-tools, or chromium-stable."
-              exit 1
-              ;;
-          esac
-
-          if [ "${pkg_dir}" = "tur-chromium/chromium-stable" ] && \
-            dpkg --compare-versions "${host_version}" gt "${chromium_version}"; then
-            tag="host-tools-v${host_version}"
-            if ! assets="$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null)"; then
-              if [ "${{ github.event_name }}" = "schedule" ] || [ "${requested}" = "@all" ]; then
-                echo "INFO: ${tag} is not published yet; waiting for host-tools release."
-                exit 0
-              fi
-              echo "::error::${tag} must be published before updating chromium-stable."
-              exit 1
-            fi
-            for arch in aarch64 arm x86_64; do
-              asset="chromium-stable-host-tools-v${host_version}-${arch}.tar.zst"
-              if ! grep -Fxq "${asset}" <<< "${assets}"; then
-                if [ "${{ github.event_name }}" = "schedule" ] || [ "${requested}" = "@all" ]; then
-                  echo "INFO: Required host-tools asset is not published yet: ${asset}; waiting."
-                  exit 0
-                fi
-                echo "::error::Required host-tools asset is missing: ${asset}"
-                exit 1
-              fi
-            done
-          fi
-
-          echo "INFO: Selected ${pkg_dir}; host-tools=${host_version}, chromium=${chromium_version}."
-          ./scripts/bin/update-packages "${pkg_dir}"
+          .github/scripts/update_chromium_package.sh
 
       - name: Export update patches
         id: export-patches
