@@ -83,6 +83,15 @@ termux_step_post_get_source() {
 	rm -f "$TERMUX_PKG_CACHEDIR/chromium-$TERMUX_PKG_VERSION-linux.tar.xz"
 }
 
+termux_step_pre_configure() {
+	# Use prebuilt swiftshader
+	mv $TERMUX_PKG_SRCDIR/third_party/swiftshader $TERMUX_PKG_SRCDIR/third_party/swiftshader.unused
+	mkdir -p $TERMUX_PKG_SRCDIR/third_party/swiftshader/
+	cp -Rf $TERMUX_PKG_BUILDER_DIR/third_party_override/swiftshader/* $TERMUX_PKG_SRCDIR/third_party/swiftshader/
+	sed -i "s|@TERMUX_CACHE_DIR@|$TERMUX_CACHE_DIR|g" \
+		$TERMUX_PKG_SRCDIR/third_party/swiftshader/src/Vulkan/BUILD.gn
+}
+
 termux_step_configure() {
 	cd $TERMUX_PKG_SRCDIR
 	termux_setup_ninja
