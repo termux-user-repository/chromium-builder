@@ -3,9 +3,9 @@ TERMUX_PKG_DESCRIPTION="Chromium web browser (Host tools)"
 TERMUX_PKG_LICENSE="BSD 3-Clause"
 TERMUX_PKG_MAINTAINER="@licy183"
 TERMUX_PKG_GENERATE_REPOLOGY_METADATA=false
-TERMUX_PKG_VERSION="158.0.8127.107"
+TERMUX_PKG_VERSION="159.0.8154.112"
 TERMUX_PKG_SRCURL="https://github.com/chromium-linux-tarballs/chromium-tarballs/releases/download/$TERMUX_PKG_VERSION/chromium-$TERMUX_PKG_VERSION-linux.tar.xz"
-TERMUX_PKG_SHA256=c629fc831c52371b12154af8ac927c62f361e611489c9a9545d116587c5589ce
+TERMUX_PKG_SHA256=3a8baafad4d3c8d02d4be08255a64494e5f00487aaeb678a1a15f33b91d8b9ba
 TERMUX_PKG_DEPENDS="atk, cups, dbus, fontconfig, gtk3, krb5, libc++, libevdev, libxkbcommon, libminizip, libnss, libx11, mesa, openssl, pango, pipewire, pulseaudio, zlib"
 TERMUX_PKG_BUILD_DEPENDS="libffi-static"
 # Chromium doesn't support i686 on Linux.
@@ -189,14 +189,13 @@ print(deps['src/third_party/node/node_modules']['objects'][0]['sha256sum'])
 		cp -R $TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/include/* usr/include
 		cp -R $TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/include/$TERMUX_HOST_PLATFORM/* usr/include
 		cp -R $TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/lib/$TERMUX_HOST_PLATFORM/$TERMUX_PKG_API_LEVEL/* usr/lib/
-		cp "$TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/lib/$TERMUX_HOST_PLATFORM/libc++_shared.so" usr/lib/
-		cp "$TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/lib/$TERMUX_HOST_PLATFORM/libc++_static.a" usr/lib/
-		cp "$TERMUX_STANDALONE_TOOLCHAIN/sysroot/usr/lib/$TERMUX_HOST_PLATFORM/libc++abi.a" usr/lib/
 		cp -Rf $TERMUX_PREFIX/include/* usr/include
 		cp -Rf $TERMUX_PREFIX/lib/* usr/lib
 		ln -sf /data ./data
 		# This is needed to build cups
 		cp -Rf $TERMUX_PREFIX/bin/cups-config usr/bin/
+		# Use custom libc++
+		rm -rf usr/include/c++/v1
 		chmod +x usr/bin/cups-config
 		# Temporarily disable check
 		# Will be enabled after investigating how to correctly append android build target flags to `bindgen`
@@ -204,6 +203,9 @@ print(deps['src/third_party/node/node_modules']['objects'][0]['sha256sum'])
 		popd
 		mv $TERMUX_PKG_TMPDIR/sysroot $TERMUX_PKG_CACHEDIR/sysroot-$TERMUX_ARCH
 	fi
+
+	# Use custom libc++
+	export CPPFLAGS="${CPPFLAGS//-isystem${TERMUX_PREFIX}\/include\/c++\/v1/}"
 
 	# Construct args
 	local _clang_base_path="$PWD/third_party/llvm-build/Release+Asserts"
@@ -261,11 +263,12 @@ chrome_pgo_phase = 0
 treat_warnings_as_errors = false
 # Use system libraries as little as possible
 use_system_freetype = false
-use_custom_libcxx = false
+use_custom_libcxx = true
 use_custom_libcxx_for_host = true
 use_clang_modules = false
 use_allocator_shim = false
 use_partition_alloc_as_malloc = false
+use_alloc_token = false
 enable_backup_ref_ptr_slow_checks = false
 enable_dangling_raw_ptr_checks = false
 enable_dangling_raw_ptr_feature_flag = false
