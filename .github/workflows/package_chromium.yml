@@ -402,6 +402,11 @@ jobs:
             exit 1
           fi
         done
+        workflow_state="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/package_updates.yml" --jq '.state // empty' 2>/dev/null || true)"
+        if [[ "${workflow_state}" != "active" ]]; then
+          echo "::notice::package_updates.yml is not active (state=${workflow_state:-unknown}); skipping automatic Chromium update dispatch."
+          exit 0
+        fi
         echo "Host-tools ${HOST_TOOLS_VERSION} is fully published; requesting the Chromium update."
         gh workflow run package_updates.yml \
           --repo "${GITHUB_REPOSITORY}" \
